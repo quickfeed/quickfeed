@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,5 +228,36 @@ func TestRPCSuccessLogging(t *testing.T) {
 	got := output.String()
 	if !strings.Contains(got, `"level":"DEBUG"`) || !strings.Contains(got, `"duration":`) {
 		t.Errorf("successful RPC log output lacks debug completion fields: %q", got)
+	}
+}
+
+func TestStreamCompletionLogging(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		wantLog bool
+	}{
+		{name: "client disconnect", err: context.Canceled, wantLog: false},
+		{name: "deadline", err: context.DeadlineExceeded, wantLog: false},
+		{name: "write deadline", err: connect.NewError(connect.CodeDeadlineExceeded, os.ErrDeadlineExceeded), wantLog: false},
+		{name: "canceled send", err: connect.NewError(connect.CodeCanceled, errors.New("client disconnected")), wantLog: false},
+		{name: "handler error", err: errors.New("send failed"), wantLog: true},
+		{name: "permission denied", err: connect.NewError(connect.CodePermissionDenied, errors.New("denied")), wantLog: true},
+		{name: "success", err: nil, wantLog: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			handler := NewRPCLoggingInterceptor(logger).WrapStreamingHandler(func(context.Context, connect.StreamingHandlerConn) error {
+				return test.err
+			})
+			if err := handler(t.Context(), &fakeConn{}); !errors.Is(err, test.err) {
+				t.Errorf("stream error = %v, want %v", err, test.err)
+			}
+			if gotLog := strings.Contains(output.String(), "RPC completed"); gotLog != test.wantLog {
+				t.Errorf("completion logged = %t, want %t: %q", gotLog, test.wantLog, output.String())
+			}
+		})
 	}
 }
