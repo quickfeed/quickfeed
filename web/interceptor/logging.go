@@ -2,7 +2,9 @@ package interceptor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
 	"time"
 
 	"connectrpc.com/connect"
@@ -78,9 +80,22 @@ func (i *RPCLoggingInterceptor) WrapStreamingHandler(next connect.StreamingHandl
 		ctx, state := i.requestContext(ctx, conn.Spec().Procedure)
 		started := time.Now()
 		err := next(ctx, conn)
-		i.logCompletion(state, started, err)
+		if !isStreamEnd(err) {
+			i.logCompletion(state, started, err)
+		}
 		return err
 	}
+}
+
+// isStreamEnd reports whether err ended a stream because the client went away
+// or the stream's deadline passed. Long-lived streams end this way routinely,
+// so these outcomes are not logged.
+func isStreamEnd(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeCanceled, connect.CodeDeadlineExceeded:
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 func (*RPCLoggingInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
